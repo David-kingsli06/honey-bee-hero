@@ -67,9 +67,6 @@ export default function Home() {
   const storeRef = useRef<ReturnType<typeof createFrameStore> | null>(null);
   const targetFrameRef = useRef<number>(0);
   const drawnBitmapRef = useRef<ImageBitmap | null>(null);
-  // The intro counter is written directly, so playback never re-renders the page.
-  const frameLabelRef = useRef<HTMLSpanElement | null>(null);
-  const timeLabelRef = useRef<HTMLSpanElement | null>(null);
   const heroTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animationFrameIdRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
@@ -111,12 +108,6 @@ export default function Home() {
       targetFrameRef.current = frameIdx;
       storeRef.current?.setPlayhead(frameIdx);
       paint();
-      if (frameLabelRef.current) {
-        frameLabelRef.current.textContent = `Playing intro (${frameIdx + 1}/${TOTAL_FRAMES})`;
-      }
-      if (timeLabelRef.current) {
-        timeLabelRef.current.textContent = `${((frameIdx + 1) / FPS).toFixed(1)}s`;
-      }
     },
     [paint]
   );
@@ -334,16 +325,6 @@ export default function Home() {
             <span>Skip Intro</span>
             <span className="group-hover:translate-x-0.5 transition-transform">⏩</span>
           </button>
-        </div>
-      )}
-
-      {sequencePhase === "playing" && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-5 py-2.5 rounded-full bg-black/85 text-white text-xs font-medium border border-white/10 shadow-2xl">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-          <span ref={frameLabelRef}>Playing intro (1/{TOTAL_FRAMES})</span>
-          <span ref={timeLabelRef} className="font-mono text-[11px] opacity-75">
-            0.0s
-          </span>
         </div>
       )}
 
