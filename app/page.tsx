@@ -2,9 +2,13 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import Image from "next/image";
+import { createFrameStore, getDecodeWindowSize } from "../lib/frameStore";
 
 const TOTAL_FRAMES = 190;
 const FPS = 24;
+
+const getFrameUrl = (_folder: string, frameNumber: number) =>
+  `/frames/frame_${String(frameNumber).padStart(3, "0")}.webp`;
 
 interface VarietyDetails {
   title: string;
@@ -45,7 +49,6 @@ export default function Home() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [framesLoaded, setFramesLoaded] = useState<number>(0);
   const [isReady, setIsReady] = useState<boolean>(false);
-  const [currentFrameIndex, setCurrentFrameIndex] = useState<number>(0);
 
   // Phases: "loading" -> "playing" (fullscreen) -> "transitioning" -> "hero"
   const [sequencePhase, setSequencePhase] = useState<"loading" | "playing" | "transitioning" | "hero">("loading");
@@ -61,74 +64,62 @@ export default function Home() {
   const [tilt, setTilt] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   // Refs for image preload and animation loop
-  const imagesRef = useRef<HTMLImageElement[]>([]);
+  const storeRef = useRef<ReturnType<typeof createFrameStore> | null>(null);
+  const targetFrameRef = useRef<number>(0);
+  const drawnBitmapRef = useRef<ImageBitmap | null>(null);
+  // The intro counter is written directly, so playback never re-renders the page.
+  const frameLabelRef = useRef<HTMLSpanElement | null>(null);
+  const timeLabelRef = useRef<HTMLSpanElement | null>(null);
+  const heroTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animationFrameIdRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
 
-  // Preload frames
+  // Draws the best available frame, skipping repeat draws
+  const paint = useCallback(() => {
+    const ctx = canvasRef.current?.getContext("2d");
+    const nearest = storeRef.current?.getNearest(targetFrameRef.current);
+    if (!ctx || !nearest || nearest.bitmap === drawnBitmapRef.current) return;
+    ctx.drawImage(nearest.bitmap, 0, 0, ctx.canvas.width, ctx.canvas.height);
+    drawnBitmapRef.current = nearest.bitmap;
+  }, []);
+
+  // Download every frame, but keep only those near the playhead decoded
   useEffect(() => {
-    let isCancelled = false;
-    const loadedImages: HTMLImageElement[] = new Array(TOTAL_FRAMES);
-    let loadedCount = 0;
-
-    const pad = (num: number) => num.toString().padStart(3, "0");
-
-    for (let i = 1; i <= TOTAL_FRAMES; i++) {
-      const img = new window.Image();
-      const frameSrc = `/frames/frame_${pad(i)}.webp`;
-      img.src = frameSrc;
-
-      img.onload = () => {
-        if (isCancelled) return;
-        loadedImages[i - 1] = img;
-        loadedCount++;
-        setFramesLoaded(loadedCount);
-
-        // Draw first frame immediately
-        if (i === 1 && canvasRef.current) {
-          const canvas = canvasRef.current;
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          }
-        }
-
-        if (loadedCount === TOTAL_FRAMES) {
-          imagesRef.current = loadedImages;
-          setIsReady(true);
-        }
-      };
-
-      img.onerror = () => {
-        if (isCancelled) return;
-        loadedCount++;
-        setFramesLoaded(loadedCount);
-        if (loadedCount === TOTAL_FRAMES) {
-          imagesRef.current = loadedImages;
-          setIsReady(true);
-        }
-      };
-    }
+    const store = createFrameStore({
+      scenes: [{ folder: "intro", frameCount: TOTAL_FRAMES }],
+      getUrl: getFrameUrl,
+      windowSize: getDecodeWindowSize(),
+      waitForAll: true,
+      onDecoded: () => requestAnimationFrame(paint),
+      onProgress: (percent, ready) => {
+        setFramesLoaded(Math.round((percent / 100) * TOTAL_FRAMES));
+        if (ready) setIsReady(true);
+      },
+    });
+    storeRef.current = store;
+    store.start();
 
     return () => {
-      isCancelled = true;
+      storeRef.current = null;
+      store.destroy();
     };
-  }, []);
+  }, [paint]);
 
-  // Draw a specific frame to canvas
-  const drawFrame = useCallback((frameIdx: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const img = imagesRef.current[frameIdx];
-    if (img && img.complete && img.naturalWidth > 0) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      setCurrentFrameIndex(frameIdx);
-    }
-  }, []);
+  // Show a specific frame
+  const drawFrame = useCallback(
+    (frameIdx: number) => {
+      targetFrameRef.current = frameIdx;
+      storeRef.current?.setPlayhead(frameIdx);
+      paint();
+      if (frameLabelRef.current) {
+        frameLabelRef.current.textContent = `Playing intro (${frameIdx + 1}/${TOTAL_FRAMES})`;
+      }
+      if (timeLabelRef.current) {
+        timeLabelRef.current.textContent = `${((frameIdx + 1) / FPS).toFixed(1)}s`;
+      }
+    },
+    [paint]
+  );
 
   // Finish intro and trigger morph
   const completeIntro = useCallback(() => {
@@ -138,7 +129,8 @@ export default function Home() {
     }
     drawFrame(TOTAL_FRAMES - 1);
     setSequencePhase("transitioning");
-    setTimeout(() => {
+    if (heroTimeoutRef.current) clearTimeout(heroTimeoutRef.current);
+    heroTimeoutRef.current = setTimeout(() => {
       setSequencePhase("hero");
     }, 1000);
   }, [drawFrame]);
@@ -150,6 +142,8 @@ export default function Home() {
       animationFrameIdRef.current = null;
     }
 
+    // A replay must not be cut off by the previous run's pending hand-over.
+    if (heroTimeoutRef.current) clearTimeout(heroTimeoutRef.current);
     setSequencePhase("playing");
     startTimeRef.current = null;
 
@@ -191,6 +185,7 @@ export default function Home() {
       if (animationFrameIdRef.current) {
         cancelAnimationFrame(animationFrameIdRef.current);
       }
+      if (heroTimeoutRef.current) clearTimeout(heroTimeoutRef.current);
     };
   }, []);
 
@@ -334,7 +329,7 @@ export default function Home() {
         <div className="fixed top-8 right-8 z-50">
           <button
             onClick={handleSkipIntro}
-            className="text-xs font-bold px-5 py-2.5 rounded-full bg-black/75 hover:bg-black text-white backdrop-blur-md border border-white/20 transition-all duration-200 cursor-pointer shadow-2xl flex items-center gap-2 group hover:scale-105"
+            className="text-xs font-bold px-5 py-2.5 rounded-full bg-black/80 hover:bg-black text-white border border-white/20 transition-all duration-200 cursor-pointer shadow-2xl flex items-center gap-2 group hover:scale-105"
           >
             <span>Skip Intro</span>
             <span className="group-hover:translate-x-0.5 transition-transform">⏩</span>
@@ -343,11 +338,11 @@ export default function Home() {
       )}
 
       {sequencePhase === "playing" && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-5 py-2.5 rounded-full bg-black/75 backdrop-blur-md text-white text-xs font-medium border border-white/10 shadow-2xl">
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-5 py-2.5 rounded-full bg-black/85 text-white text-xs font-medium border border-white/10 shadow-2xl">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-          <span>Playing intro ({currentFrameIndex + 1}/{TOTAL_FRAMES})</span>
-          <span className="font-mono text-[11px] opacity-75">
-            {((currentFrameIndex + 1) / FPS).toFixed(1)}s
+          <span ref={frameLabelRef}>Playing intro (1/{TOTAL_FRAMES})</span>
+          <span ref={timeLabelRef} className="font-mono text-[11px] opacity-75">
+            0.0s
           </span>
         </div>
       )}
