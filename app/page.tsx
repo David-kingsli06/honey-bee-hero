@@ -165,9 +165,9 @@ export default function Home() {
 
   // Autoplay on load
   useEffect(() => {
-    if (isReady && sequencePhase === "loading") {
-      playIntro();
-    }
+    if (!isReady || sequencePhase !== "loading") return;
+    const frame = requestAnimationFrame(() => playIntro());
+    return () => cancelAnimationFrame(frame);
   }, [isReady, sequencePhase, playIntro]);
 
   // Cleanup on unmount
@@ -410,7 +410,7 @@ export default function Home() {
               <div className="text-xs space-y-0.5">
                 <div className="font-bold text-[#3d200a] text-[11px]">Tasting Notes:</div>
                 <div className="text-[#6d3e18] leading-tight italic text-[11px]">
-                  "{currentVariety.notes}"
+                  &ldquo;{currentVariety.notes}&rdquo;
                 </div>
               </div>
             </div>
